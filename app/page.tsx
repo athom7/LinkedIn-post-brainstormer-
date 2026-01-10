@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { angles, type Angle, type SubAngle } from "@/lib/angles";
 
 interface RewriteVersion {
@@ -18,6 +18,38 @@ export default function Home() {
   const [selectedAngle, setSelectedAngle] = useState<string | null>(null);
   const [isRewriting, setIsRewriting] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Load saved data from localStorage on mount
+  useEffect(() => {
+    const savedOriginalText = localStorage.getItem("linkedin-brainstormer-originalText");
+    const savedCurrentPost = localStorage.getItem("linkedin-brainstormer-currentPost");
+    const savedVersions = localStorage.getItem("linkedin-brainstormer-versions");
+
+    if (savedOriginalText) setOriginalText(savedOriginalText);
+    if (savedCurrentPost) setCurrentPost(savedCurrentPost);
+    if (savedVersions) {
+      try {
+        setVersions(JSON.parse(savedVersions));
+      } catch (error) {
+        console.error("Failed to parse saved versions:", error);
+      }
+    }
+  }, []);
+
+  // Save originalText to localStorage when it changes
+  useEffect(() => {
+    localStorage.setItem("linkedin-brainstormer-originalText", originalText);
+  }, [originalText]);
+
+  // Save currentPost to localStorage when it changes
+  useEffect(() => {
+    localStorage.setItem("linkedin-brainstormer-currentPost", currentPost);
+  }, [currentPost]);
+
+  // Save versions to localStorage when they change
+  useEffect(() => {
+    localStorage.setItem("linkedin-brainstormer-versions", JSON.stringify(versions));
+  }, [versions]);
 
   const handleRewrite = async (
     angle: Angle,
