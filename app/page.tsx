@@ -2,12 +2,20 @@
 
 import { useState, useEffect } from "react";
 import { angles, type Angle, type SubAngle } from "@/lib/angles";
+import {
+  DEFAULT_POST_LENGTH,
+  MAX_IDEA_LENGTH,
+  getPostLength,
+  postLengths,
+  type PostLength,
+} from "@/lib/postOptions";
 
 interface RewriteVersion {
   id: string;
   text: string;
   angleName: string;
   subAngleName?: string;
+  length?: PostLength;
   timestamp: number;
 }
 
@@ -18,15 +26,21 @@ export default function Home() {
   const [selectedAngle, setSelectedAngle] = useState<string | null>(null);
   const [isRewriting, setIsRewriting] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [postLength, setPostLength] = useState<PostLength>(DEFAULT_POST_LENGTH);
+  const [error, setError] = useState<string | null>(null);
 
   // Load saved data from localStorage on mount
   useEffect(() => {
     const savedOriginalText = localStorage.getItem("linkedin-brainstormer-originalText");
     const savedCurrentPost = localStorage.getItem("linkedin-brainstormer-currentPost");
     const savedVersions = localStorage.getItem("linkedin-brainstormer-versions");
+    const savedLength = getPostLength(
+      localStorage.getItem("linkedin-brainstormer-postLength")
+    );
 
     if (savedOriginalText) setOriginalText(savedOriginalText);
     if (savedCurrentPost) setCurrentPost(savedCurrentPost);
+    if (savedLength) setPostLength(savedLength.id);
     if (savedVersions) {
       try {
         setVersions(JSON.parse(savedVersions));
@@ -51,15 +65,21 @@ export default function Home() {
     localStorage.setItem("linkedin-brainstormer-versions", JSON.stringify(versions));
   }, [versions]);
 
+  // Save the chosen post length
+  useEffect(() => {
+    localStorage.setItem("linkedin-brainstormer-postLength", postLength);
+  }, [postLength]);
+
   const handleRewrite = async (
     angle: Angle,
     subAngle?: SubAngle
   ) => {
     if (!originalText.trim()) {
-      alert("Please enter your post idea first!");
+      setError("Please enter your post idea first.");
       return;
     }
 
+    setError(null);
     setIsRewriting(true);
     setSelectedAngle(angle.id);
 
@@ -71,12 +91,15 @@ export default function Home() {
         },
         body: JSON.stringify({
           originalText,
-          anglePrompt: subAngle ? subAngle.prompt : angle.prompt,
+          angleId: angle.id,
+          subAngleId: subAngle?.id,
+          length: postLength,
         }),
       });
 
       if (!response.ok) {
-        throw new Error("Failed to rewrite");
+        const data = await response.json().catch(() => null);
+        throw new Error(data?.error ?? "Failed to rewrite. Please try again.");
       }
 
       const { rewrittenText } = await response.json();
@@ -86,14 +109,17 @@ export default function Home() {
         text: rewrittenText,
         angleName: angle.name,
         subAngleName: subAngle?.name,
+        length: postLength,
         timestamp: Date.now(),
       };
 
       setCurrentPost(rewrittenText);
       setVersions((prev) => [newVersion, ...prev]);
-    } catch (error) {
-      console.error("Error rewriting:", error);
-      alert("Failed to rewrite. Please try again.");
+    } catch (err) {
+      console.error("Error rewriting:", err);
+      setError(
+        err instanceof Error ? err.message : "Failed to rewrite. Please try again."
+      );
     } finally {
       setIsRewriting(false);
     }
@@ -129,15 +155,58 @@ export default function Home() {
           {/* Left: Input Area */}
           <div className="space-y-4">
             <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg p-6">
-              <label className="block text-sm font-semibold text-gray-700 dark:text-gray-200 mb-2">
+              <label
+                htmlFor="post-idea"
+                className="block text-sm font-semibold text-gray-700 dark:text-gray-200 mb-2"
+              >
                 Your Post Idea
               </label>
               <textarea
+                id="post-idea"
                 value={originalText}
-                onChange={(e) => setOriginalText(e.target.value)}
+                onChange={(e) => {
+                  setOriginalText(e.target.value);
+                  if (error) setError(null);
+                }}
+                maxLength={MAX_IDEA_LENGTH}
                 placeholder="Paste your raw thought or idea here..."
                 className="w-full h-64 p-4 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-none bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
               />
+              <div className="mt-1 text-right text-xs text-gray-500 dark:text-gray-400">
+                {originalText.length} / {MAX_IDEA_LENGTH}
+              </div>
+
+              <div className="mt-4">
+                <span
+                  id="post-length-label"
+                  className="block text-sm font-semibold text-gray-700 dark:text-gray-200 mb-2"
+                >
+                  Post Length
+                </span>
+                <div
+                  role="radiogroup"
+                  aria-labelledby="post-length-label"
+                  className="grid grid-cols-3 gap-2"
+                >
+                  {postLengths.map((option) => (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={postLength === option.id}
+                      onClick={() => setPostLength(option.id)}
+                      disabled={isRewriting}
+                      className={`p-2 rounded-lg text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
+                        postLength === option.id
+                          ? "bg-blue-600 text-white shadow-md"
+                          : "bg-gray-100 dark:bg-gray-700 text-gray-900 dark:text-white hover:bg-gray-200 dark:hover:bg-gray-600"
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             {/* Primary Angles */}
@@ -206,6 +275,14 @@ export default function Home() {
                   </button>
                 )}
               </div>
+              {error && (
+                <div
+                  role="alert"
+                  className="mb-4 p-3 rounded-lg border border-red-300 bg-red-50 text-red-800 text-sm dark:border-red-700 dark:bg-red-950 dark:text-red-200"
+                >
+                  {error}
+                </div>
+              )}
               <div className="min-h-64 p-4 bg-gray-50 dark:bg-gray-700 rounded-lg">
                 {isRewriting ? (
                   <div className="flex items-center justify-center h-64">
@@ -243,9 +320,14 @@ export default function Home() {
                       <div className="text-sm font-semibold text-blue-600 dark:text-blue-400">
                         {version.angleName}
                       </div>
-                      {version.subAngleName && (
+                      {(version.subAngleName || version.length) && (
                         <div className="text-xs text-gray-600 dark:text-gray-400">
-                          {version.subAngleName}
+                          {[
+                            version.subAngleName,
+                            version.length && getPostLength(version.length)?.label,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
                         </div>
                       )}
                     </div>
