@@ -4,6 +4,8 @@ import { getAngle, getSubAngle } from "@/lib/angles";
 import {
   DEFAULT_POST_LENGTH,
   MAX_IDEA_LENGTH,
+  MAX_VOICE_SAMPLES,
+  MAX_VOICE_SAMPLE_LENGTH,
   getPostLength,
 } from "@/lib/postOptions";
 
@@ -32,6 +34,18 @@ Key guidelines:
 - Don't use excessive jargon or buzzwords
 - Make it feel personal and relatable`;
 
+function buildVoiceInstructions(samples: string[]) {
+  const posts = samples.map((sample) => `<post>\n${sample}\n</post>`).join("\n");
+  return `<voice_samples>
+These are posts the user has written before:
+${posts}
+</voice_samples>
+
+Write the new post in the user's own voice, as shown in these samples: match their tone, sentence length and rhythm, word choice, how they open and close a post, and how they use line breaks, emojis and hashtags. Where the samples differ from the general guidelines above, follow the samples.
+
+Use the samples only as a style reference. Do not reuse their topics, facts or phrases. Still write in the language of the original idea, and still follow the length instruction, even if the samples are longer or shorter.`;
+}
+
 function errorResponse(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
 }
@@ -44,7 +58,7 @@ export async function POST(request: NextRequest) {
     return errorResponse("Invalid request body.", 400);
   }
 
-  const { originalText, angleId, subAngleId, length } = body;
+  const { originalText, angleId, subAngleId, length, voiceSamples } = body;
 
   if (typeof originalText !== "string" || !originalText.trim()) {
     return errorResponse("Please enter your post idea first.", 400);
@@ -80,6 +94,40 @@ export async function POST(request: NextRequest) {
     return errorResponse("Unknown post length.", 400);
   }
 
+  let samples: string[] = [];
+  if (voiceSamples != null) {
+    if (
+      !Array.isArray(voiceSamples) ||
+      voiceSamples.length > MAX_VOICE_SAMPLES ||
+      voiceSamples.some((sample) => typeof sample !== "string")
+    ) {
+      return errorResponse("Invalid example posts.", 400);
+    }
+    if (voiceSamples.some((sample: string) => sample.length > MAX_VOICE_SAMPLE_LENGTH)) {
+      return errorResponse(
+        `Each example post can be at most ${MAX_VOICE_SAMPLE_LENGTH} characters.`,
+        400
+      );
+    }
+    samples = voiceSamples
+      .map((sample: string) => sample.trim())
+      .filter(Boolean);
+  }
+
+  // The fixed instructions come first and the user's own posts after them.
+  // Both stay the same while the user tries different angles, so they are
+  // cached; only the idea, angle and length in the user message change.
+  const system: Anthropic.Beta.BetaTextBlockParam[] = [
+    { type: "text", text: SYSTEM_PROMPT },
+  ];
+  if (samples.length > 0) {
+    system.push({
+      type: "text",
+      text: buildVoiceInstructions(samples),
+      cache_control: { type: "ephemeral" },
+    });
+  }
+
   if (!process.env.ANTHROPIC_API_KEY) {
     return errorResponse(
       "API key not configured. Add ANTHROPIC_API_KEY to your .env file.",
@@ -112,7 +160,7 @@ Provide ONLY the rewritten post, nothing else. No preamble, no explanation, just
             fallbacks: "default" as const,
           }
         : {}),
-      system: SYSTEM_PROMPT,
+      system,
       messages: [{ role: "user", content: userPrompt }],
     });
 

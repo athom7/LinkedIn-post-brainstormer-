@@ -5,6 +5,8 @@ import { angles, type Angle, type SubAngle } from "@/lib/angles";
 import {
   DEFAULT_POST_LENGTH,
   MAX_IDEA_LENGTH,
+  MAX_VOICE_SAMPLES,
+  MAX_VOICE_SAMPLE_LENGTH,
   getPostLength,
   postLengths,
   type PostLength,
@@ -16,8 +18,11 @@ interface RewriteVersion {
   angleName: string;
   subAngleName?: string;
   length?: PostLength;
+  usedVoice?: boolean;
   timestamp: number;
 }
+
+const emptyVoiceSamples = (): string[] => Array(MAX_VOICE_SAMPLES).fill("");
 
 export default function Home() {
   const [originalText, setOriginalText] = useState("");
@@ -28,6 +33,11 @@ export default function Home() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [postLength, setPostLength] = useState<PostLength>(DEFAULT_POST_LENGTH);
   const [error, setError] = useState<string | null>(null);
+  const [voiceSamples, setVoiceSamples] = useState<string[]>(emptyVoiceSamples);
+  const [useVoice, setUseVoice] = useState(true);
+
+  const filledVoiceSamples = voiceSamples.map((s) => s.trim()).filter(Boolean);
+  const voiceActive = useVoice && filledVoiceSamples.length > 0;
 
   // Load saved data from localStorage on mount
   useEffect(() => {
@@ -41,6 +51,27 @@ export default function Home() {
     if (savedOriginalText) setOriginalText(savedOriginalText);
     if (savedCurrentPost) setCurrentPost(savedCurrentPost);
     if (savedLength) setPostLength(savedLength.id);
+
+    const savedVoiceSamples = localStorage.getItem("linkedin-brainstormer-voiceSamples");
+    if (savedVoiceSamples) {
+      try {
+        const parsed: unknown = JSON.parse(savedVoiceSamples);
+        if (Array.isArray(parsed)) {
+          const samples = emptyVoiceSamples();
+          parsed
+            .slice(0, MAX_VOICE_SAMPLES)
+            .forEach((sample, i) => {
+              if (typeof sample === "string") samples[i] = sample;
+            });
+          setVoiceSamples(samples);
+        }
+      } catch (error) {
+        console.error("Failed to parse saved example posts:", error);
+      }
+    }
+    if (localStorage.getItem("linkedin-brainstormer-useVoice") === "false") {
+      setUseVoice(false);
+    }
     if (savedVersions) {
       try {
         setVersions(JSON.parse(savedVersions));
@@ -70,6 +101,20 @@ export default function Home() {
     localStorage.setItem("linkedin-brainstormer-postLength", postLength);
   }, [postLength]);
 
+  // Save your example posts and whether to use them
+  useEffect(() => {
+    localStorage.setItem("linkedin-brainstormer-voiceSamples", JSON.stringify(voiceSamples));
+  }, [voiceSamples]);
+
+  useEffect(() => {
+    localStorage.setItem("linkedin-brainstormer-useVoice", String(useVoice));
+  }, [useVoice]);
+
+  const updateVoiceSample = (index: number, value: string) => {
+    setVoiceSamples((prev) => prev.map((s, i) => (i === index ? value : s)));
+    if (error) setError(null);
+  };
+
   const handleRewrite = async (
     angle: Angle,
     subAngle?: SubAngle
@@ -94,6 +139,7 @@ export default function Home() {
           angleId: angle.id,
           subAngleId: subAngle?.id,
           length: postLength,
+          voiceSamples: voiceActive ? filledVoiceSamples : [],
         }),
       });
 
@@ -110,6 +156,7 @@ export default function Home() {
         angleName: angle.name,
         subAngleName: subAngle?.name,
         length: postLength,
+        usedVoice: voiceActive,
         timestamp: Date.now(),
       };
 
@@ -208,6 +255,69 @@ export default function Home() {
                 </div>
               </div>
             </div>
+
+            {/* Your Voice */}
+            <details className="group/voice bg-white dark:bg-gray-800 rounded-lg shadow-lg">
+              <summary className="cursor-pointer list-none p-6 flex justify-between items-center gap-4">
+                <div>
+                  <div className="text-lg font-semibold text-gray-900 dark:text-white">
+                    Your Voice{" "}
+                    <span className="text-sm font-normal text-gray-500 dark:text-gray-400">
+                      (optional)
+                    </span>
+                  </div>
+                  <div className="text-sm text-gray-600 dark:text-gray-400">
+                    {filledVoiceSamples.length === 0
+                      ? "Add 1-3 of your own posts so rewrites sound like you"
+                      : `${filledVoiceSamples.length} example ${
+                          filledVoiceSamples.length === 1 ? "post" : "posts"
+                        } · ${useVoice ? "in use" : "turned off"}`}
+                  </div>
+                </div>
+                <span
+                  aria-hidden="true"
+                  className="text-gray-500 dark:text-gray-400 transition-transform group-open/voice:rotate-180"
+                >
+                  ▾
+                </span>
+              </summary>
+              <div className="px-6 pb-6 space-y-4">
+                <p className="text-sm text-gray-600 dark:text-gray-400">
+                  Paste posts you have written yourself. Claude copies the style
+                  (tone, rhythm, how you open and close), not the content.
+                </p>
+                {voiceSamples.map((sample, i) => (
+                  <div key={i}>
+                    <label
+                      htmlFor={`voice-sample-${i}`}
+                      className="block text-sm font-semibold text-gray-700 dark:text-gray-200 mb-1"
+                    >
+                      Example post {i + 1}
+                    </label>
+                    <textarea
+                      id={`voice-sample-${i}`}
+                      value={sample}
+                      onChange={(e) => updateVoiceSample(i, e.target.value)}
+                      maxLength={MAX_VOICE_SAMPLE_LENGTH}
+                      placeholder="Paste one of your earlier LinkedIn posts..."
+                      className="w-full h-32 p-3 text-sm border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-y bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+                    />
+                    <div className="text-right text-xs text-gray-500 dark:text-gray-400">
+                      {sample.length} / {MAX_VOICE_SAMPLE_LENGTH}
+                    </div>
+                  </div>
+                ))}
+                <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
+                  <input
+                    type="checkbox"
+                    checked={useVoice}
+                    onChange={(e) => setUseVoice(e.target.checked)}
+                    className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  Use my posts as style reference
+                </label>
+              </div>
+            </details>
 
             {/* Primary Angles */}
             <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg p-6">
@@ -320,11 +430,12 @@ export default function Home() {
                       <div className="text-sm font-semibold text-blue-600 dark:text-blue-400">
                         {version.angleName}
                       </div>
-                      {(version.subAngleName || version.length) && (
+                      {(version.subAngleName || version.length || version.usedVoice) && (
                         <div className="text-xs text-gray-600 dark:text-gray-400">
                           {[
                             version.subAngleName,
                             version.length && getPostLength(version.length)?.label,
+                            version.usedVoice && "Your voice",
                           ]
                             .filter(Boolean)
                             .join(" · ")}

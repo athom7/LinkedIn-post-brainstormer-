@@ -2,6 +2,11 @@
 
 export const MAX_IDEA_LENGTH = 3000;
 
+// Your own earlier posts, used as a style reference.
+// 3,000 characters is LinkedIn's own limit for a post.
+export const MAX_VOICE_SAMPLES = 3;
+export const MAX_VOICE_SAMPLE_LENGTH = 3000;
+
 export type PostLength = "short" | "medium" | "long";
 
 export const postLengths: { id: PostLength; label: string; instruction: string }[] = [
