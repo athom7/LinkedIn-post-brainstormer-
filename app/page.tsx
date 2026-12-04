@@ -20,7 +20,17 @@ interface RewriteVersion {
   length?: PostLength;
   usedVoice?: boolean;
   timestamp: number;
+  starred?: boolean;
+  editedAt?: number;
 }
+
+// Starred versions first, then newest first within each group.
+const sortVersions = (list: RewriteVersion[]): RewriteVersion[] =>
+  [...list].sort(
+    (a, b) =>
+      Number(Boolean(b.starred)) - Number(Boolean(a.starred)) ||
+      b.timestamp - a.timestamp
+  );
 
 const emptyVoiceSamples = (): string[] => Array(MAX_VOICE_SAMPLES).fill("");
 
@@ -35,6 +45,9 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [voiceSamples, setVoiceSamples] = useState<string[]>(emptyVoiceSamples);
   const [useVoice, setUseVoice] = useState(true);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const filledVoiceSamples = voiceSamples.map((s) => s.trim()).filter(Boolean);
   const voiceActive = useVoice && filledVoiceSamples.length > 0;
@@ -172,6 +185,42 @@ export default function Home() {
     }
   };
 
+  const toggleStar = (id: string) => {
+    setVersions((prev) =>
+      prev.map((v) => (v.id === id ? { ...v, starred: !v.starred } : v))
+    );
+  };
+
+  const startEdit = (version: RewriteVersion) => {
+    setEditingId(version.id);
+    setEditDraft(version.text);
+    setConfirmDeleteId(null);
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    setEditDraft("");
+  };
+
+  const saveEdit = (version: RewriteVersion) => {
+    const text = editDraft.trim();
+    if (!text) return;
+    setVersions((prev) =>
+      prev.map((v) =>
+        v.id === version.id ? { ...v, text, editedAt: Date.now() } : v
+      )
+    );
+    // Keep the "Current Version" panel in sync if it shows this version
+    if (currentPost === version.text) setCurrentPost(text);
+    cancelEdit();
+  };
+
+  const deleteVersion = (id: string) => {
+    setVersions((prev) => prev.filter((v) => v.id !== id));
+    setConfirmDeleteId(null);
+    if (editingId === id) cancelEdit();
+  };
+
   const handleCopy = async (text: string, id: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -182,7 +231,8 @@ export default function Home() {
     }
   };
 
-  const selectedAngleData = angles.find((a) => a.id === selectedAngle);
+  const sortedVersions = sortVersions(versions);
+  const starredCount = versions.filter((v) => v.starred).length;
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 dark:from-gray-900 dark:to-gray-800">
@@ -417,46 +467,156 @@ export default function Home() {
           <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg p-6">
             <h2 className="text-2xl font-semibold text-gray-900 dark:text-white mb-6">
               All Versions ({versions.length})
+              {starredCount > 0 && (
+                <span className="ml-2 text-base font-normal text-gray-500 dark:text-gray-400">
+                  · {starredCount} starred
+                </span>
+              )}
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {versions.map((version) => (
-                <div
-                  key={version.id}
-                  className="bg-gray-50 dark:bg-gray-700 rounded-lg p-4 border-2 border-gray-200 dark:border-gray-600 hover:border-blue-500 dark:hover:border-blue-400 transition-all cursor-pointer group"
-                  onClick={() => setCurrentPost(version.text)}
-                >
-                  <div className="flex justify-between items-start mb-2">
-                    <div className="flex-1">
-                      <div className="text-sm font-semibold text-blue-600 dark:text-blue-400">
-                        {version.angleName}
-                      </div>
-                      {(version.subAngleName || version.length || version.usedVoice) && (
-                        <div className="text-xs text-gray-600 dark:text-gray-400">
-                          {[
-                            version.subAngleName,
-                            version.length && getPostLength(version.length)?.label,
-                            version.usedVoice && "Your voice",
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
+              {sortedVersions.map((version) => {
+                const isEditing = editingId === version.id;
+                const isConfirmingDelete = confirmDeleteId === version.id;
+                return (
+                  <div
+                    key={version.id}
+                    className={`rounded-lg p-4 border-2 transition-all group flex flex-col ${
+                      version.starred
+                        ? "bg-amber-50 dark:bg-gray-700 border-amber-300 dark:border-amber-500/60"
+                        : "bg-gray-50 dark:bg-gray-700 border-gray-200 dark:border-gray-600"
+                    } ${isEditing ? "border-blue-500 dark:border-blue-400" : "hover:border-blue-500 dark:hover:border-blue-400"}`}
+                  >
+                    <div className="flex justify-between items-start gap-2 mb-2">
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-semibold text-blue-600 dark:text-blue-400">
+                          {version.angleName}
                         </div>
-                      )}
+                        {(version.subAngleName ||
+                          version.length ||
+                          version.usedVoice ||
+                          version.editedAt) && (
+                          <div className="text-xs text-gray-600 dark:text-gray-400">
+                            {[
+                              version.subAngleName,
+                              version.length && getPostLength(version.length)?.label,
+                              version.usedVoice && "Your voice",
+                              version.editedAt && "Edited",
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => toggleStar(version.id)}
+                        aria-pressed={Boolean(version.starred)}
+                        aria-label={version.starred ? "Unstar version" : "Star version"}
+                        title={version.starred ? "Unstar" : "Star"}
+                        className={`text-xl leading-none px-1 rounded transition-colors focus:outline-none focus:ring-2 focus:ring-amber-400 ${
+                          version.starred
+                            ? "text-amber-500"
+                            : "text-gray-300 dark:text-gray-500 hover:text-amber-400"
+                        }`}
+                      >
+                        {version.starred ? "★" : "☆"}
+                      </button>
                     </div>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleCopy(version.text, version.id);
-                      }}
-                      className="px-2 py-1 bg-blue-600 text-white rounded text-xs hover:bg-blue-700 transition-colors opacity-0 group-hover:opacity-100"
-                    >
-                      {copiedId === version.id ? "✓" : "Copy"}
-                    </button>
+
+                    {isEditing ? (
+                      <div className="flex-1 flex flex-col gap-2">
+                        <textarea
+                          value={editDraft}
+                          onChange={(e) => setEditDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") cancelEdit();
+                            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) saveEdit(version);
+                          }}
+                          autoFocus
+                          aria-label="Edit version text"
+                          className="w-full min-h-48 p-3 text-sm border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-y bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={cancelEdit}
+                            className="px-3 py-1 rounded text-xs font-medium bg-gray-200 dark:bg-gray-600 text-gray-800 dark:text-gray-100 hover:bg-gray-300 dark:hover:bg-gray-500 transition-colors"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => saveEdit(version)}
+                            disabled={!editDraft.trim()}
+                            className="px-3 py-1 rounded text-xs font-medium bg-blue-600 text-white hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setCurrentPost(version.text)}
+                          title="Show as current version"
+                          className="flex-1 text-left text-sm text-gray-700 dark:text-gray-300 line-clamp-4 whitespace-pre-wrap focus:outline-none focus:ring-2 focus:ring-blue-500 rounded"
+                        >
+                          {version.text}
+                        </button>
+                        <div className="mt-3 flex justify-end items-center gap-2 text-xs sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
+                          {isConfirmingDelete ? (
+                            <>
+                              <span className="text-gray-600 dark:text-gray-300 mr-auto">
+                                Delete this version?
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-2 py-1 rounded bg-gray-200 dark:bg-gray-600 text-gray-800 dark:text-gray-100 hover:bg-gray-300 dark:hover:bg-gray-500 transition-colors"
+                              >
+                                Keep
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => deleteVersion(version.id)}
+                                autoFocus
+                                className="px-2 py-1 rounded bg-red-600 text-white hover:bg-red-700 transition-colors"
+                              >
+                                Delete
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(version.id)}
+                                className="px-2 py-1 rounded text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950 transition-colors mr-auto"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => startEdit(version)}
+                                className="px-2 py-1 rounded bg-gray-200 dark:bg-gray-600 text-gray-800 dark:text-gray-100 hover:bg-gray-300 dark:hover:bg-gray-500 transition-colors"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(version.text, version.id)}
+                                className="px-2 py-1 rounded bg-blue-600 text-white hover:bg-blue-700 transition-colors"
+                              >
+                                {copiedId === version.id ? "✓ Copied" : "Copy"}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </>
+                    )}
                   </div>
-                  <p className="text-sm text-gray-700 dark:text-gray-300 line-clamp-4">
-                    {version.text}
-                  </p>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
