@@ -7,6 +7,7 @@ An intuitive web app that helps you explore different angles for your LinkedIn p
 - **Paste** your raw post idea
 - **Explore** 5 primary angles with 4 sub-angles each
 - **See** your post rewritten instantly using Claude AI
+- **Write all 5 angles at once** and read the drafts side by side
 - **Compare** all versions in a mosaic gallery
 - **Copy** your favorite version with one click
 

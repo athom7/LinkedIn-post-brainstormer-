@@ -22,6 +22,14 @@ interface RewriteVersion {
   timestamp: number;
 }
 
+// One slot per angle in the side-by-side comparison.
+interface CompareResult {
+  angleId: string;
+  status: "loading" | "done" | "error";
+  text?: string;
+  error?: string;
+}
+
 const emptyVoiceSamples = (): string[] => Array(MAX_VOICE_SAMPLES).fill("");
 
 export default function Home() {
@@ -35,6 +43,10 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [voiceSamples, setVoiceSamples] = useState<string[]>(emptyVoiceSamples);
   const [useVoice, setUseVoice] = useState(true);
+  const [compareResults, setCompareResults] = useState<CompareResult[]>([]);
+
+  const isComparing = compareResults.some((r) => r.status === "loading");
+  const isBusy = isRewriting || isComparing;
 
   const filledVoiceSamples = voiceSamples.map((s) => s.trim()).filter(Boolean);
   const voiceActive = useVoice && filledVoiceSamples.length > 0;
@@ -71,6 +83,25 @@ export default function Home() {
     }
     if (localStorage.getItem("linkedin-brainstormer-useVoice") === "false") {
       setUseVoice(false);
+    }
+    const savedCompare = localStorage.getItem("linkedin-brainstormer-compareResults");
+    if (savedCompare) {
+      try {
+        const parsed: unknown = JSON.parse(savedCompare);
+        if (Array.isArray(parsed)) {
+          setCompareResults(
+            parsed.filter(
+              (r): r is CompareResult =>
+                r &&
+                typeof r.angleId === "string" &&
+                (r.status === "done" ? typeof r.text === "string" : r.status === "error") &&
+                angles.some((a) => a.id === r.angleId)
+            )
+          );
+        }
+      } catch (error) {
+        console.error("Failed to parse saved comparison:", error);
+      }
     }
     if (savedVersions) {
       try {
@@ -110,9 +141,64 @@ export default function Home() {
     localStorage.setItem("linkedin-brainstormer-useVoice", String(useVoice));
   }, [useVoice]);
 
+  // Save the side-by-side drafts. A draft still being written when the page
+  // closes is saved as failed, so its card comes back with "Try again".
+  useEffect(() => {
+    localStorage.setItem(
+      "linkedin-brainstormer-compareResults",
+      JSON.stringify(
+        compareResults.map((r) =>
+          r.status === "loading"
+            ? { ...r, status: "error", error: "Stopped before it was finished." }
+            : r
+        )
+      )
+    );
+  }, [compareResults]);
+
   const updateVoiceSample = (index: number, value: string) => {
     setVoiceSamples((prev) => prev.map((s, i) => (i === index ? value : s)));
     if (error) setError(null);
+  };
+
+  // Calls the API for one angle and returns the rewritten post.
+  const requestRewrite = async (angle: Angle, subAngle?: SubAngle) => {
+    const response = await fetch("/api/rewrite", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        originalText,
+        angleId: angle.id,
+        subAngleId: subAngle?.id,
+        length: postLength,
+        voiceSamples: voiceActive ? filledVoiceSamples : [],
+      }),
+    });
+
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new Error(data?.error ?? "Failed to rewrite. Please try again.");
+    }
+
+    const { rewrittenText } = await response.json();
+    return rewrittenText as string;
+  };
+
+  const saveVersion = (text: string, angle: Angle, subAngle?: SubAngle) => {
+    const newVersion: RewriteVersion = {
+      id: `${angle.id}-${subAngle?.id || "main"}-${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 7)}`,
+      text,
+      angleName: angle.name,
+      subAngleName: subAngle?.name,
+      length: postLength,
+      usedVoice: voiceActive,
+      timestamp: Date.now(),
+    };
+    setVersions((prev) => [newVersion, ...prev]);
   };
 
   const handleRewrite = async (
@@ -129,39 +215,9 @@ export default function Home() {
     setSelectedAngle(angle.id);
 
     try {
-      const response = await fetch("/api/rewrite", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          originalText,
-          angleId: angle.id,
-          subAngleId: subAngle?.id,
-          length: postLength,
-          voiceSamples: voiceActive ? filledVoiceSamples : [],
-        }),
-      });
-
-      if (!response.ok) {
-        const data = await response.json().catch(() => null);
-        throw new Error(data?.error ?? "Failed to rewrite. Please try again.");
-      }
-
-      const { rewrittenText } = await response.json();
-
-      const newVersion: RewriteVersion = {
-        id: `${angle.id}-${subAngle?.id || "main"}-${Date.now()}`,
-        text: rewrittenText,
-        angleName: angle.name,
-        subAngleName: subAngle?.name,
-        length: postLength,
-        usedVoice: voiceActive,
-        timestamp: Date.now(),
-      };
-
+      const rewrittenText = await requestRewrite(angle, subAngle);
       setCurrentPost(rewrittenText);
-      setVersions((prev) => [newVersion, ...prev]);
+      saveVersion(rewrittenText, angle, subAngle);
     } catch (err) {
       console.error("Error rewriting:", err);
       setError(
@@ -170,6 +226,49 @@ export default function Home() {
     } finally {
       setIsRewriting(false);
     }
+  };
+
+  const updateCompareResult = (angleId: string, update: Partial<CompareResult>) => {
+    setCompareResults((prev) =>
+      prev.map((r) => (r.angleId === angleId ? { ...r, ...update } : r))
+    );
+  };
+
+  // Writes one draft for one angle in the comparison. Each card fills in
+  // as soon as its own draft is ready, and a failure only affects that card.
+  const runCompareAngle = async (angle: Angle) => {
+    try {
+      const text = await requestRewrite(angle);
+      updateCompareResult(angle.id, { status: "done", text, error: undefined });
+      saveVersion(text, angle);
+    } catch (err) {
+      console.error(`Error rewriting ${angle.name}:`, err);
+      updateCompareResult(angle.id, {
+        status: "error",
+        error: err instanceof Error ? err.message : "Failed to rewrite.",
+      });
+    }
+  };
+
+  const handleRewriteAll = async () => {
+    if (!originalText.trim()) {
+      setError("Please enter your post idea first.");
+      return;
+    }
+
+    setError(null);
+    setCompareResults(angles.map((a) => ({ angleId: a.id, status: "loading" })));
+    await Promise.all(angles.map((angle) => runCompareAngle(angle)));
+  };
+
+  const handleRetryAngle = (angle: Angle) => {
+    updateCompareResult(angle.id, { status: "loading", error: undefined });
+    runCompareAngle(angle);
+  };
+
+  const handleUseDraft = (angleId: string, text: string) => {
+    setCurrentPost(text);
+    setSelectedAngle(angleId);
   };
 
   const handleCopy = async (text: string, id: string) => {
@@ -242,7 +341,7 @@ export default function Home() {
                       role="radio"
                       aria-checked={postLength === option.id}
                       onClick={() => setPostLength(option.id)}
-                      disabled={isRewriting}
+                      disabled={isBusy}
                       className={`p-2 rounded-lg text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
                         postLength === option.id
                           ? "bg-blue-600 text-white shadow-md"
@@ -324,17 +423,27 @@ export default function Home() {
               <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
                 Choose an Angle
               </h2>
+              <button
+                type="button"
+                onClick={handleRewriteAll}
+                disabled={isBusy}
+                className="w-full mb-4 p-4 rounded-lg bg-indigo-600 text-white font-semibold shadow-md hover:bg-indigo-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isComparing
+                  ? "Writing all angles..."
+                  : `Write all ${angles.length} angles side by side`}
+              </button>
               <div className="space-y-2">
                 {angles.map((angle) => (
                   <div key={angle.id}>
                     <button
                       onClick={() => handleRewrite(angle)}
-                      disabled={isRewriting}
+                      disabled={isBusy}
                       className={`w-full text-left p-4 rounded-lg transition-all ${
                         selectedAngle === angle.id
                           ? "bg-blue-600 text-white shadow-md"
                           : "bg-gray-100 dark:bg-gray-700 text-gray-900 dark:text-white hover:bg-gray-200 dark:hover:bg-gray-600"
-                      } ${isRewriting ? "opacity-50 cursor-not-allowed" : ""}`}
+                      } ${isBusy ? "opacity-50 cursor-not-allowed" : ""}`}
                     >
                       <div className="font-semibold">{angle.name}</div>
                       <div
@@ -355,7 +464,7 @@ export default function Home() {
                           <button
                             key={subAngle.id}
                             onClick={() => handleRewrite(angle, subAngle)}
-                            disabled={isRewriting}
+                            disabled={isBusy}
                             className="w-full text-left p-3 rounded-lg bg-blue-50 dark:bg-gray-600 text-gray-800 dark:text-gray-200 hover:bg-blue-100 dark:hover:bg-gray-500 transition-all text-sm disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             {subAngle.name}
@@ -411,6 +520,98 @@ export default function Home() {
             </div>
           </div>
         </div>
+
+        {/* All angles side by side */}
+        {compareResults.length > 0 && (
+          <section
+            aria-labelledby="compare-heading"
+            className="bg-white dark:bg-gray-800 rounded-lg shadow-lg p-6 mb-8"
+          >
+            <div className="flex justify-between items-center gap-4 mb-6">
+              <h2
+                id="compare-heading"
+                className="text-2xl font-semibold text-gray-900 dark:text-white"
+              >
+                All Angles Side by Side
+              </h2>
+              {!isComparing && (
+                <button
+                  type="button"
+                  onClick={() => setCompareResults([])}
+                  className="text-sm text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="grid grid-flow-col auto-cols-[minmax(220px,1fr)] gap-4 overflow-x-auto snap-x pb-2">
+              {compareResults.map((result) => {
+                const angle = angles.find((a) => a.id === result.angleId);
+                if (!angle) return null;
+                const copyId = `compare-${angle.id}`;
+                return (
+                  <article
+                    key={angle.id}
+                    aria-busy={result.status === "loading"}
+                    className="snap-start flex flex-col bg-gray-50 dark:bg-gray-700 rounded-lg p-4 border-2 border-gray-200 dark:border-gray-600"
+                  >
+                    <h3 className="text-sm font-semibold text-blue-600 dark:text-blue-400 mb-3">
+                      {angle.name}
+                    </h3>
+                    <div className="flex-1 mb-4">
+                      {result.status === "loading" && (
+                        <div className="flex items-center justify-center h-40">
+                          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+                        </div>
+                      )}
+                      {result.status === "error" && (
+                        <div
+                          role="alert"
+                          className="p-3 rounded-lg border border-red-300 bg-red-50 text-red-800 text-sm dark:border-red-700 dark:bg-red-950 dark:text-red-200"
+                        >
+                          {result.error}
+                        </div>
+                      )}
+                      {result.status === "done" && (
+                        <p className="text-sm text-gray-800 dark:text-gray-200 whitespace-pre-wrap leading-relaxed">
+                          {result.text}
+                        </p>
+                      )}
+                    </div>
+                    {result.status === "done" && result.text && (
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(result.text!, copyId)}
+                          className="flex-1 px-3 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors text-sm font-medium"
+                        >
+                          {copiedId === copyId ? "Copied!" : "Copy"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUseDraft(angle.id, result.text!)}
+                          className="flex-1 px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium"
+                        >
+                          Use this
+                        </button>
+                      </div>
+                    )}
+                    {result.status === "error" && (
+                      <button
+                        type="button"
+                        onClick={() => handleRetryAngle(angle)}
+                        disabled={isRewriting}
+                        className="px-3 py-2 bg-gray-200 dark:bg-gray-600 text-gray-900 dark:text-white rounded-lg hover:bg-gray-300 dark:hover:bg-gray-500 transition-colors text-sm font-medium disabled:opacity-50"
+                      >
+                        Try again
+                      </button>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Mosaic Gallery */}
         {versions.length > 0 && (
